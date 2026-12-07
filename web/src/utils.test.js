@@ -1,0 +1,4 @@
+import { describe, it, expect, vi } from 'vitest'
+import { toMinor, rateMicros, debounce } from './utils'
+describe('exact integer money',()=>{it('parses minor units without float rounding',()=>{expect(toMinor('0.29')).toBe(29);expect(toMinor('100.01')).toBe(10001);expect(rateMicros('7.123456')).toBe(7123456);for(const invalid of ['0','-1','1.001','1e3','NaN'])expect(()=>toMinor(invalid)).toThrow()})})
+describe('debounce',()=>{it('only executes the last event after 300ms',()=>{vi.useFakeTimers();const fn=vi.fn();const search=debounce(fn);search('a');vi.advanceTimersByTime(100);search('ab');vi.advanceTimersByTime(299);expect(fn).not.toHaveBeenCalled();vi.advanceTimersByTime(1);expect(fn).toHaveBeenCalledExactlyOnceWith('ab');search('abc');search.cancel();vi.runAllTimers();expect(fn).toHaveBeenCalledTimes(1);vi.useRealTimers()})})

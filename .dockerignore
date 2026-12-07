@@ -1,0 +1,14 @@
+.git
+.env
+.env.*
+web/node_modules
+web/dist
+web/test-results
+web/playwright-report
+**/*_test.go
+**/*.test.js
+web/tests
+*.log
+README.md
+
+screenshots

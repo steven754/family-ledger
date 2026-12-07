@@ -1,0 +1,1 @@
+{"name":"family-ledger-web","version":"1.1.0","private":true,"type":"module","scripts":{"dev":"vite --host 127.0.0.1","build":"vite build","test":"vitest run","test:e2e":"playwright test"},"dependencies":{"vue":"^3.5.24","vant":"^4.9.21"},"devDependencies":{"@vitejs/plugin-vue":"^6.0.2","vite":"^7.2.2","vitest":"^3.2.4","@playwright/test":"^1.56.1"}}
