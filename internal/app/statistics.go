@@ -3,6 +3,7 @@ package app
 import (
 	"family-ledger/internal/model"
 	"github.com/gin-gonic/gin"
+	"strconv"
 	"time"
 )
 
@@ -41,6 +42,24 @@ func (s *Server) statistics(c *gin.Context) {
 		fail(c, fault(400, "INVALID_RANGE", "一次最多查询 367 天"))
 		return
 	}
+	var categoryPayer uint64
+	if raw := c.Query("category_paid_by_user_id"); raw != "" {
+		var err error
+		categoryPayer, err = strconv.ParseUint(raw, 10, 64)
+		if err != nil || categoryPayer == 0 {
+			fail(c, fault(400, "INVALID_PAYER", "请选择有效的付款人"))
+			return
+		}
+		var count int64
+		if err = s.DB.Model(&model.Member{}).Where("ledger_id = ? AND user_id = ?", lid(c), categoryPayer).Count(&count).Error; err != nil {
+			fail(c, err)
+			return
+		}
+		if count == 0 {
+			fail(c, fault(400, "INVALID_PAYER", "付款人不是当前账本成员"))
+			return
+		}
+	}
 	var totals struct {
 		Expense int64 `json:"expense"`
 		Income  int64 `json:"income"`
@@ -69,10 +88,18 @@ func (s *Server) statistics(c *gin.Context) {
 		Color  string  `json:"color"`
 		Amount int64   `json:"amount"`
 	}{}
-	e = s.DB.Table("entries e").Select("e.category_id id, COALESCE(c.name,'未分类') name, COALESCE(c.icon,'🧾') icon, COALESCE(c.color,'#94A3B8') color, SUM(e.amount_base_minor) amount").Joins("LEFT JOIN categories c ON c.id=e.category_id AND c.ledger_id=e.ledger_id").Where("e.ledger_id = ? AND e.type='EXPENSE' AND e.deleted_at IS NULL AND e.day BETWEEN ? AND ?", lid(c), from, to).Group("e.category_id,c.name,c.icon,c.color").Order("amount DESC,e.category_id").Scan(&cats).Error
+	categoryQuery := s.DB.Table("entries e").Select("e.category_id id, COALESCE(c.name,'未分类') name, COALESCE(c.icon,'🧾') icon, COALESCE(c.color,'#94A3B8') color, SUM(e.amount_base_minor) amount").Joins("LEFT JOIN categories c ON c.id=e.category_id AND c.ledger_id=e.ledger_id").Where("e.ledger_id = ? AND e.type='EXPENSE' AND e.deleted_at IS NULL AND e.day BETWEEN ? AND ?", lid(c), from, to)
+	if categoryPayer != 0 {
+		categoryQuery = categoryQuery.Where("e.paid_by_user_id = ?", categoryPayer)
+	}
+	e = categoryQuery.Group("e.category_id,c.name,c.icon,c.color").Order("amount DESC,e.category_id").Scan(&cats).Error
 	if e != nil {
 		fail(c, e)
 		return
+	}
+	var categoryExpense int64
+	for _, category := range cats {
+		categoryExpense += category.Amount
 	}
 	type daily struct {
 		Day     string `json:"day"`
@@ -98,5 +125,5 @@ func (s *Server) statistics(c *gin.Context) {
 		}
 		trend = append(trend, v)
 	}
-	ok(c, gin.H{"from": from, "to": to, "basis": "day", "totals": totals, "members": members, "categories": cats, "daily": trend})
+	ok(c, gin.H{"from": from, "to": to, "basis": "day", "totals": totals, "members": members, "categories": cats, "category_expense": categoryExpense, "category_paid_by_user_id": categoryPayer, "daily": trend})
 }

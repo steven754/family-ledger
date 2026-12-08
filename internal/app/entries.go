@@ -238,7 +238,19 @@ func (s *Server) entries(c *gin.Context) {
 		}
 		q = q.Where("paid_by_user_id = ?", n)
 	}
-	filter := digest(from + "|" + to + "|" + search + "|" + payer)
+	entryType := c.Query("type")
+	if entryType != "" {
+		if entryType != "EXPENSE" && entryType != "INCOME" && entryType != "TRANSFER" {
+			fail(c, fault(400, "INVALID_INPUT", "账单类型无效"))
+			return
+		}
+		q = q.Where("type = ?", entryType)
+	}
+	filterText := from + "|" + to + "|" + search + "|" + payer
+	if entryType != "" {
+		filterText += "|" + entryType
+	}
+	filter := digest(filterText)
 	if raw := c.Query("cursor"); raw != "" {
 		var cur cursor
 		b, e := base64.RawURLEncoding.DecodeString(raw)

@@ -16,7 +16,7 @@
 docker compose up -d
 ```
 
-访问 `http://localhost:18080`，NAS 上使用 `http://NAS_IP:18080`。镜像包含 amd64 / arm64，Compose 默认从 Docker Hub 拉取 `stevensign/family-ledger:1.1.0`。从源码构建使用 `docker compose up -d --build`。
+访问 `http://localhost:18080`，NAS 上使用 `http://NAS_IP:18080`。镜像包含 amd64 / arm64，Compose 默认从 Docker Hub 拉取 `stevensign/family-ledger:1.2.0`。从源码构建使用 `docker compose up -d --build`。
 
 没有默认账号或默认密码。**首次注册者自动成为 ADMIN**，后续注册者为 USER；注册时建立「昵称的账本」、15 个生活分类和现金/微信/支付宝/银行卡账户。默认允许注册，管理员可在设置中关闭。
 
@@ -60,7 +60,7 @@ docker compose -f docker-compose.external.yml up -d
 | REFRESH_TOKEN_DAYS | 30 | refresh token 有效天数，1–365，每次轮换续期 |
 | COOKIE_SECURE | false | 局域网 HTTP 使用 false；HTTPS 反向代理部署设为 true |
 | APP_PORT | 18080 | Compose 的宿主机 Web 端口 |
-| APP_IMAGE | stevensign/family-ledger:1.1.0 | Compose 镜像 |
+| APP_IMAGE | stevensign/family-ledger:1.2.0 | Compose 镜像 |
 | MYSQL_PASSWORD | 无 | 标准双服务 Compose 的应用数据库密码 |
 | MYSQL_ROOT_PASSWORD | 无 | 标准双服务 Compose 的数据库 root 密码 |
 | LISTEN_ADDR | :8080 | Go HTTP 监听地址 |
@@ -81,9 +81,9 @@ docker compose -f docker-compose.external.yml up -d
 - 登录失败：同邮箱连续失败 10 次，锁定 60 分钟；失败次数及到期时间保存在 MySQL，重启不能绕过。成功登录清零。
 - 账本：创建、六位邀请码加入、成员列表、所有者重命名/更换邀请码，最多六人。邀请码排除 0/O/1/I。普通成员也可共同维护分类、账户和账目；系统 ADMIN 不会绕过账本成员权限。
 - 记账：支出、收入、转账；成员作为付款/收款人；日历点选记账日期；原币金额和汇率；备注；就地快速新建分类；未提交的新记录草稿保存在当前浏览器，按用户与账本隔离。
-- 防抖：搜索 300ms；提交、删除、登录、创建/加入账本等异步操作使用同步进行中锁及 loading 按钮，连续点击复用当前操作。
-- 明细：按 day 倒序分组，组内 occurred_at 倒序、id 倒序；游标分页、手机下拉刷新/左滑编辑删除；桌面提供编辑删除按钮；搜索备注、成员筛选、日历日期范围；六项汇总卡片。
-- 统计：本月、上月、近30天、自定义（每次最多367天）；期间收支及结余；成员支出条形；分类占比；每日收支柱形，点击查看具体值。
+- 防抖：搜索 300ms，分类成员筛选 250ms；快速切换筛选时忽略过期响应；提交、删除、登录、创建/加入账本等异步操作使用同步进行中锁及 loading 按钮，连续点击复用当前操作。
+- 明细：按 day 倒序分组，组内 occurred_at 倒序、id 倒序；游标分页、手机下拉刷新/左滑编辑删除；桌面提供编辑删除按钮；搜索备注、成员/类型筛选、日历日期范围；六项汇总卡片。
+- 统计：本月、上月、近30天、自定义（每次最多367天）；期间收支及结余；成员支出条形可点击，查看同账本、同日期范围内该付款人的支出明细（支持分页），返回统计保留时间与成员选择；分类占比可按家人筛选，显示统计对象与其支出合计，占比分母为该人的支出；该筛选只影响分类区块；每日收支柱形，点击查看具体值。
 - 分类：15 个家庭生活预置分类；新增、图标、颜色、排序、编辑、软删除。统计保留已删分类的历史名称。
 - 账户：手动账户新增、编辑、排序、软删除。转账在 `account_id` 保存转出账户，在 `meta.to_account_id` 保存转入账户，两个账户必须属于同一账本且不同；转账不计入收入或支出。账户同步字段预留，当前不连接银行，也不做自动余额对账。
 - 管理：用户列表、停用/启用、注册开关；禁止停用自己。停用用户会撤销 refresh token，后续 access 请求也即时拒绝。
@@ -138,7 +138,9 @@ docker compose -f docker-compose.external.yml up -d
 | PATCH | /api/admin/users/:id | disabled 布尔值 |
 | GET / PUT | /api/admin/settings | registration_enabled 布尔值 |
 
-列表参数：`limit=1..200`（默认50）、`cursor`、`from`、`to`、`q`（备注）、`paid_by_user_id`。
+列表参数：`limit=1..200`（默认50）、`cursor`、`from`、`to`、`q`（备注）、`paid_by_user_id`、`type`（`EXPENSE` / `INCOME` / `TRANSFER`，不传为全部）。
+
+统计参数：`from`、`to` 必填；可选 `category_paid_by_user_id`，必须是当前账本成员，不传表示全部家人。响应的 `category_expense` 是分类占比的分母，`category_paid_by_user_id` 为当前统计对象（0 表示全部家人）。此参数只过滤 `categories`，期间总额、成员对比与每日趋势仍为整个账本。
 
 - 浏览：默认 `mode=browse&order=desc`。游标为 `(day, occurred_at, id)`，与展示排序一致；否则只用 updated_at 分页会漏读按日期排序的记录。
 - 同步：`mode=sync&order=asc` 或 `desc`。严格使用 `(updated_at, id)` 组合游标，包含软删除记录。响应有 `items`、`has_more`、`next_cursor`，以及即使最后一页也可保存的 `checkpoint`。下一轮增量同步以 checkpoint 作为 cursor，筛选条件和方向须一致。
@@ -188,7 +190,7 @@ npm test
 npm run test:e2e
 ```
 
-Playwright 默认使用本机 Chrome，覆盖 320/360/375/390/430px 手机、844×390 横屏、768px 平板及 1440px 桌面。Safari 内核测试先运行 `npx playwright install webkit`，再执行 `TEST_BROWSER=webkit npm run test:e2e`。可通过 `TEST_BASE_URL` 指定隔离测试服务。已覆盖注册、双人共享、日历、快速分类、重复提交、搜索防抖、统计、编辑删除和刷新后会话恢复。
+Playwright 默认使用本机 Chrome，覆盖 320/360/375/390/430px 手机、844×390 横屏、768px 平板及 1440px 桌面。Safari 内核测试先运行 `npx playwright install webkit`，再执行 `TEST_BROWSER=webkit npm run test:e2e`。可通过 `TEST_BASE_URL` 指定隔离测试服务。已覆盖注册、双人共享、日历、快速分类、重复提交、搜索防抖、统计、编辑删除和刷新后会话恢复；新增分类成员筛选、个人占比分母、跨页个人支出、无支出成员、返回保留筛选、迟到请求防覆盖。MySQL 集成测试验证本位币、记账日期、软删除、收入/转账排除与类型游标绑定。
 
 ## 更新与备份
 

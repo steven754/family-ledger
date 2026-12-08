@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -274,6 +275,124 @@ func TestMySQLApplication(t *testing.T) {
 		}
 		if sum != 13750 {
 			t.Fatal(sum)
+		}
+	})
+	t.Run("member_category_filter_and_expense_drilldown", func(t *testing.T) {
+		var scoped model.Ledger
+		_ = json.Unmarshal(must("POST", "/ledgers", token, gin.H{"name": "成员统计测试", "base_currency": "CNY"}), &scoped)
+		path := fmt.Sprintf("/ledgers/%d", scoped.ID)
+		must("POST", "/ledgers/join", other.Access, gin.H{"invite_code": scoped.InviteCode})
+		var noSpend struct {
+			User   model.User
+			Access string `json:"access_token"`
+		}
+		_ = json.Unmarshal(must("POST", "/auth/register", "", gin.H{"email": "no-spend@example.test", "display_name": "暂无支出", "password": "testpassword123"}), &noSpend)
+		must("POST", "/ledgers/join", noSpend.Access, gin.H{"invite_code": scoped.InviteCode})
+		var scopedCats []model.Category
+		var scopedAccounts []model.Account
+		_ = json.Unmarshal(must("GET", path+"/categories", token, nil), &scopedCats)
+		_ = json.Unmarshal(must("GET", path+"/accounts", token, nil), &scopedAccounts)
+		expenseCats := []uint64{}
+		var incomeCat uint64
+		for _, cat := range scopedCats {
+			if cat.Kind == "EXPENSE" {
+				expenseCats = append(expenseCats, cat.ID)
+			} else {
+				incomeCat = cat.ID
+			}
+		}
+		create := func(amount int64, day, kind string, payer, category uint64, rate int64) model.Entry {
+			p := gin.H{"type": kind, "currency": "CNY", "amount_minor": amount, "fx_rate_micros": rate, "day": day, "occurred_at": "2020-01-01T08:00:00Z", "paid_by_user_id": payer, "category_id": category, "account_id": scopedAccounts[0].ID, "meta": gin.H{"to_account_id": scopedAccounts[1].ID}}
+			if rate != 1000000 {
+				p["currency"] = "USD"
+			}
+			var row model.Entry
+			_ = json.Unmarshal(must("POST", path+"/entries", token, p), &row)
+			return row
+		}
+		create(100, "2026-11-01", "EXPENSE", session.User.ID, expenseCats[0], 1000000)
+		create(100, "2026-11-30", "EXPENSE", session.User.ID, expenseCats[1], 3000000)
+		create(200, "2026-11-15", "EXPENSE", other.User.ID, expenseCats[0], 1000000)
+		create(600, "2026-10-31", "EXPENSE", session.User.ID, expenseCats[0], 1000000)
+		create(600, "2026-12-01", "EXPENSE", session.User.ID, expenseCats[0], 1000000)
+		deleted := create(700, "2026-11-15", "EXPENSE", session.User.ID, expenseCats[0], 1000000)
+		must("DELETE", fmt.Sprintf("%s/entries/%d?version=1", path, deleted.ID), token, nil)
+		create(800, "2026-11-15", "INCOME", session.User.ID, incomeCat, 1000000)
+		create(900, "2026-11-15", "TRANSFER", session.User.ID, 0, 1000000)
+		// Historical spending must remain visible after its category is removed.
+		must("DELETE", fmt.Sprintf("%s/categories/%d", path, expenseCats[1]), token, nil)
+		rangeQuery := "from=2026-11-01&to=2026-11-30"
+		var all, selected map[string]json.RawMessage
+		_ = json.Unmarshal(must("GET", path+"/statistics?"+rangeQuery, token, nil), &all)
+		selectedJSON := must("GET", path+"/statistics?"+rangeQuery+fmt.Sprintf("&category_paid_by_user_id=%d", session.User.ID), token, nil)
+		_ = json.Unmarshal(selectedJSON, &selected)
+		for _, key := range []string{"totals", "members", "daily"} {
+			if !reflect.DeepEqual(all[key], selected[key]) {
+				t.Fatalf("category filter changed %s", key)
+			}
+		}
+		var stats struct {
+			Totals     struct{ Expense, Income int64 }
+			Categories []struct {
+				ID     uint64
+				Amount int64
+			}
+			CategoryExpense int64  `json:"category_expense"`
+			CategoryPayer   uint64 `json:"category_paid_by_user_id"`
+		}
+		_ = json.Unmarshal(selectedJSON, &stats)
+		if stats.Totals.Expense != 600 || stats.Totals.Income != 800 || stats.CategoryExpense != 400 || stats.CategoryPayer != session.User.ID || len(stats.Categories) != 2 || stats.Categories[0].Amount != 300 || stats.Categories[1].Amount != 100 {
+			t.Fatalf("wrong selected spending: %+v", stats)
+		}
+		var empty struct {
+			Categories      []any
+			CategoryExpense int64 `json:"category_expense"`
+		}
+		_ = json.Unmarshal(must("GET", path+"/statistics?"+rangeQuery+fmt.Sprintf("&category_paid_by_user_id=%d", noSpend.User.ID), token, nil), &empty)
+		if empty.Categories == nil || len(empty.Categories) != 0 || empty.CategoryExpense != 0 {
+			t.Fatalf("wrong empty statistics: %+v", empty)
+		}
+		for _, invalid := range []string{"0", "-1", "abc", "999999999"} {
+			out, w := call("GET", path+"/statistics?"+rangeQuery+"&category_paid_by_user_id="+invalid, token, nil, nil)
+			if w.Code != 400 || out.Code != "INVALID_PAYER" {
+				t.Fatal(w.Body.String())
+			}
+		}
+		listPath := path + "/entries?" + rangeQuery + fmt.Sprintf("&paid_by_user_id=%d&limit=1&type=EXPENSE", session.User.ID)
+		next := ""
+		seen := map[uint64]bool{}
+		var total int64
+		for i := 0; i < 3; i++ {
+			var page struct {
+				Items []model.Entry
+				Next  string `json:"next_cursor"`
+				More  bool   `json:"has_more"`
+			}
+			_ = json.Unmarshal(must("GET", listPath+"&cursor="+next, token, nil), &page)
+			for _, entry := range page.Items {
+				if seen[entry.ID] || entry.Type != "EXPENSE" || entry.PaidByUserID != session.User.ID || entry.Day < "2026-11-01" || entry.Day > "2026-11-30" || entry.DeletedAt.Valid {
+					t.Fatalf("invalid drilldown row: %+v", entry)
+				}
+				seen[entry.ID] = true
+				total += entry.AmountBaseMinor
+			}
+			if !page.More {
+				break
+			}
+			next = page.Next
+		}
+		if len(seen) != 2 || total != stats.CategoryExpense || next == "" {
+			t.Fatalf("incomplete drilldown: %d rows, %d total", len(seen), total)
+		}
+		for _, replacement := range []string{"type=INCOME", "type="} {
+			out, w := call("GET", strings.Replace(listPath, "type=EXPENSE", replacement, 1)+"&cursor="+next, token, nil, nil)
+			if w.Code != 400 || out.Code != "INVALID_CURSOR" {
+				t.Fatal(w.Body.String())
+			}
+		}
+		out, w := call("GET", path+"/entries?type=INVALID", token, nil, nil)
+		if w.Code != 400 || out.Code != "INVALID_INPUT" {
+			t.Fatal(w.Body.String())
 		}
 	})
 	t.Run("refresh_rotation_race_single_success_hash_only", func(t *testing.T) {
