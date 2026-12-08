@@ -8,7 +8,7 @@ fi
 umask 077
 command -v openssl >/dev/null || { echo 'openssl is required to generate secrets'; exit 1; }
 {
-  echo 'APP_IMAGE=stevensign/family-ledger:1.0.0'
+  echo 'APP_IMAGE=stevensign/family-ledger:1.2.0'
   echo 'APP_PORT=18080'
   printf 'JWT_SECRET=%s\n' "$(openssl rand -hex 32)"
   printf 'MYSQL_ROOT_PASSWORD=%s\n' "$(openssl rand -hex 24)"

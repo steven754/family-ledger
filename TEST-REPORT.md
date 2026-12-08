@@ -1,58 +1,154 @@
-# 验证记录
+# 开发与测试
 
-验证日期：2026-12-07（Asia/Shanghai）。
+[返回 README](README.md)
 
-## 1.1.0 界面与 Docker 回归
+本文提供可重复执行的开发与测试步骤。测试结果取决于代码版本、数据库和浏览器环境，请以本次执行输出为准。
 
-- 对照 NAS 原版 1.0.7 的实际界面布局与颜色，使用现有 Vue 3 + Vant 4 重新实现；参考文件不包含在交付包中。
-- 新镜像上 Chrome、WebKit 各 3 条 Playwright 用例通过，共 6 条；覆盖完整双人记账、收入/转账、账户管理，以及触屏日历与导航滚动复位。
-- 320/360/375/390/430px 手机、844×390 横屏、768px 平板、1440px 桌面的四个主页面共 32 项布局检查通过；无页面横向溢出。
-- Vitest 3 个用例再次通过，搜索防抖、并发 refresh 与金额解析保持正常。
-- app 与 MySQL 同时重启后，账号、账本及 12345 分记录仍保留，命名卷持久化正常。
-- 这是浏览器引擎和触屏视口模拟验证，未做真实 iPhone / Android 硬件验收。
+## 环境要求
 
-## 首版后端与基础验证（后端本次未改动）
+- Go 1.24 或更高版本。
+- Node.js 22.12 或更高版本，以及 npm。
+- MySQL 8.x，使用独立的开发和测试数据库。
+- 浏览器测试默认使用已安装的 Google Chrome，也可使用 Playwright WebKit。
 
-- `go test ./... -race -count=1` 通过，包括真实 MySQL 8.0 集成测试、整数金额和环境变量校验。
-- `go vet ./...` 通过。
-- Vitest：2 个测试文件、3 个用例通过（金额解析、300ms 防抖、8 个并发 401 只发一次 refresh）。
-- Vite 生产构建通过。
-- Playwright：2 条浏览器端到端用例通过，分别在本地 Go 服务及最终 Docker 镜像上执行；覆盖手机/桌面、双人共享、日历点选、分类快速新建、收入/支出/转账、账户新增删除、编辑删除、统计、页面刷新恢复登录。
-- 连续三次点击记账保存仅发送一次 POST，且只生成一条账目。
-- 手机 390×844 无横向溢出；桌面 1440px 布局检查通过。截图在 `screenshots/`。
-- Docker app + mysql 健康检查通过。MySQL 8.4 拉取遇到停滞，因此本地 Compose 使用独立临时 override 指向已缓存的 MySQL 8.0；交付 Compose 默认仍是 MySQL 8.4。
-- 同时重启 app 和 MySQL 后重新登录，原账号、账本、12345 分测试记录保留；确认使用 `family-ledger_mysql_data` 命名卷。
+下面的终端示例使用 POSIX Shell 语法。在 PowerShell 等环境中，请用相应的方式设置环境变量。
 
-## 后端集成覆盖
+## 源码运行
 
-首位管理员与默认账本；15 个预置分类；成员权限与重复加入；付款人/分类跨账本校验；整数本位币统计；day 与 occurred_at/created_at 分离；转账排除；按 day 游标翻页；VERSION_CONFLICT；软删除和同步墓碑；成员/分类/每日统计；refresh 两个并发请求只有一个成功、摘要存储；连续十次失败锁定；注册开关；停用用户即时拒绝；跨来源写请求拒绝。
+从项目根目录安装前端依赖并构建：
 
-## 镜像
+```sh
+cd web
+npm ci
+npm run build
+cd ..
+```
 
-已推送 `stevensign/family-ledger:1.1.0` 与 `latest`，两者 OCI 索引摘要：
+按[部署指南](DEPLOYMENT.md#连接已有-mysql)创建一个开发数据库和账号。设置数据库连接与随机签名密钥后启动 Go 服务；请替换示例 DSN 中的主机与密码：
 
-`sha256:f769f7d0702ad0f96f450d93169dedb8c3a408b85672e6e03d9891d2dd5fd1ae`
+```sh
+export DATABASE_DSN='family_ledger:<开发数据库密码>@tcp(mysql.example.com:3306)/family_ledger?charset=utf8mb4&parseTime=true&loc=UTC'
+export JWT_SECRET="$(openssl rand -hex 32)"
+export LISTEN_ADDR='127.0.0.1:18080'
+go run ./cmd/server
+```
 
-已从 Docker Hub 读取 manifest，确认 `linux/amd64`、`linux/arm64` 均存在。
+访问 [http://localhost:18080](http://localhost:18080)。源码运行不会自动加载项目中的 `.env`，需要通过进程环境传入配置。
 
-## 边界
+需要前端热更新时，保留 Go 服务运行，在另一个终端执行：
 
-未迁移旧 SR 小账本数据。附件和银行同步字段按要求保留，未增加附件上传或银行连接功能。
+```sh
+cd web
+npm run dev
+```
 
-## 飞牛现场验证
+打开 Vite 输出的地址。Vite 默认将 `/api` 代理到 `127.0.0.1:18080`。如果后端使用其他地址，可设置：
 
-- 现有 MySQL 8.4.9 的 zhangdan 库完成 10 张表迁移。
-- 专用账号事务内写入/读取测试成功，测试事务回滚，不留下测试数据。
-- Compose 项目 family-ledger 为 ready，app 容器为 healthy。
-- 容器重启后 `/api/health` 返回 healthy，注册配置正常读取。
-- 真实 NAS 地址分别以手机及桌面视口加载首页，标题为「家庭账本」，无 JavaScript 异常和横向溢出。
-- 线上未注册测试用户，保留首次注册管理员入口。
-- 原 Sr小账本应用和旧数据未修改；本次临时旧名称 Compose 项目及其配置目录已移除。
+```sh
+DEV_API_TARGET=http://127.0.0.1:18082 npm run dev
+```
 
-## 1.1.0 上线复核
+## 单元测试与构建
 
-- NAS 容器实际运行 stevensign/family-ledger:1.1.0，状态 healthy，接口返回数据库 healthy。
-- Chrome 直接访问 NAS 的登录页，320/390/430/844/1440px 五种视口无横向溢出，无 JavaScript 异常。
-- 线上 JS/CSS 资源文件摘要与已完成 Chrome/WebKit 流程测试的本机 Docker 镜像一致。
-- WebKit 直连 NAS 时浏览器报告 offline，未计入线上通过；WebKit 的三条流程验收在本机 Docker 上通过。尚未在真实手机硬件上验收。
-- 更新前后生产库均为 10 张表、0 用户、0 条账目；原 SR 应用保持 1.0.7 running。临时只读参考服务已清理。
+项目根目录：
+
+```sh
+go test ./...
+go vet ./...
+cd web
+npm test
+npm run build
+```
+
+未设置 `TEST_DATABASE_DSN` 时，Go 测试会跳过 MySQL 集成测试。仅单元测试通过不代表已经验证数据库功能。
+
+## MySQL 集成测试
+
+测试数据库名称必须为 `family_ledger_test`。**集成测试会清空该库中的业务表，请勿指向生产数据库或存有需要保留数据的实例。**
+
+创建独立的 MySQL 测试容器，可选用任意空闲的本机端口。以下示例使用 `13316`，测试密码随机生成：
+
+```sh
+export LEDGER_TEST_PASSWORD="$(openssl rand -hex 24)"
+docker run -d --name family-ledger-test-db \
+  -p 127.0.0.1:13316:3306 \
+  -e MYSQL_ROOT_PASSWORD="$LEDGER_TEST_PASSWORD" \
+  -e MYSQL_DATABASE=family_ledger_test \
+  mysql:8.4
+```
+
+等待以下命令成功，再运行测试：
+
+```sh
+docker exec -e MYSQL_PWD="$LEDGER_TEST_PASSWORD" family-ledger-test-db \
+  mysqladmin -h 127.0.0.1 -u root ping
+```
+
+在项目根目录运行：
+
+```sh
+TEST_DATABASE_DSN="root:${LEDGER_TEST_PASSWORD}@tcp(127.0.0.1:13316)/family_ledger_test?parseTime=true&loc=UTC" \
+  go test ./... -race -count=1
+```
+
+完成后，可删除这个专门创建的测试容器及其匿名数据卷：
+
+```sh
+docker rm -f -v family-ledger-test-db
+```
+
+## 浏览器测试
+
+先启动一个独立测试应用实例，使用专门的测试数据库并开启注册。**浏览器测试会注册账号并写入账目，不要把 `TEST_BASE_URL` 指向生产应用。** 不要在同一个数据库上同时运行会清表的 Go 集成测试和浏览器测试。
+
+默认测试地址为 `http://127.0.0.1:18080`，使用已安装的 Google Chrome：
+
+```sh
+cd web
+npm run test:e2e
+```
+
+使用其他测试服务地址：
+
+```sh
+TEST_BASE_URL=http://127.0.0.1:18083 npm run test:e2e
+```
+
+使用 WebKit：
+
+```sh
+npx playwright install webkit
+TEST_BROWSER=webkit npm run test:e2e
+```
+
+在需要额外浏览器系统依赖的环境中，按 Playwright 的安装提示补齐依赖。
+
+默认采用 390×844 视口，相关用例还检查小屏手机、横屏、平板及桌面尺寸。浏览器引擎与触屏视口模拟不能替代真实 iPhone、Android 设备验收。
+
+失败截图和 trace 写入 `web/test-results/`。部分用例会更新 `screenshots/` 下的演示截图；提交代码前请检查这些图片是否需要一并更新。
+
+## 测试覆盖
+
+| 范围 | 主要检查内容 |
+| --- | --- |
+| 认证与权限 | 首位管理员、账本成员权限、refresh 轮换、登录失败锁定、停用用户、注册开关 |
+| 记账与金额 | 整数金额、本位币折算、记账日期、转账排除、乐观锁、软删除 |
+| 查询与统计 | 游标分页、成员与分类统计、类型过滤、分类筛选不影响账本总额、无支出成员 |
+| 前端流程 | 注册、共享账本、快速分类、日历、收支与转账、编辑删除、刷新恢复登录 |
+| 成员统计 | 个人占比分母、点击成员查看同日期范围支出、跨页加载、返回保留筛选、迟到请求防覆盖 |
+| 交互与布局 | 搜索防抖、重复提交保护、并发刷新、小屏布局、日历按钮可达性 |
+
+## 项目结构
+
+```text
+cmd/server/          服务入口与优雅关闭
+internal/config/     环境变量校验
+internal/model/      GORM 数据模型
+internal/app/        HTTP 接口、认证和业务逻辑
+pkg/money/           整数金额换算
+web/src/             Vue 页面、组件与前端单元测试
+web/tests/           Playwright 浏览器测试
+scripts/             配置初始化
+db/schema.sql        MySQL 建表 SQL
+docs/api.md          API 与数据约定
+```
